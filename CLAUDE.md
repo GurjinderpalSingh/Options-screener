@@ -58,6 +58,27 @@ delivers a recommendation (or a "SKIP TODAY" call) to Telegram.
   only. Never commit secrets or write them into tracked files.
 - **`data/` and `logs/` are git-ignored** (account-linked data).
 
+## Git workflow
+
+- **`main` is always stable.** Never commit directly to `main`.
+- **One feature branch at a time.** Complete the current feature and merge it into `main`
+  before creating the next branch. There must never be more than one active feature branch.
+- **Branch from `main`** for every new feature:
+  ```
+  git checkout main && git pull origin main
+  git checkout -b feature/<short-description>
+  ```
+  Naming convention: `feature/<short-description>` — e.g. `feature/upstox-client`,
+  `feature/compute-scripts`, `feature/skill-persistence`, `feature/scheduling`.
+- **Merge and close** when the feature is complete:
+  ```
+  git checkout main && git merge feature/<name>
+  git push origin main
+  git branch -d feature/<name> && git push origin --delete feature/<name>
+  ```
+- **Check before branching.** Always run `git branch -a` to confirm no feature branch is
+  already open before creating a new one.
+
 ## Conventions
 
 - Compute lives in `scripts/` as pure functions with tests in `tests/`.
