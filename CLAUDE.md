@@ -70,8 +70,17 @@ delivers a recommendation (or a "SKIP TODAY" call) to Telegram.
   ```
   Naming convention: `feature/<short-description>` — e.g. `feature/upstox-client`,
   `feature/compute-scripts`, `feature/skill-persistence`, `feature/scheduling`.
+- **Always sync with main before committing or pushing.** Before every commit (and always
+  before pushing), pull the latest `main` and rebase the feature branch onto it:
+  ```
+  git fetch origin
+  git rebase origin/main
+  ```
+  If conflicts arise, resolve them before continuing. This keeps history linear and ensures
+  the feature branch never drifts far from `main`.
 - **Merge and close** when the feature is complete:
   ```
+  git fetch origin && git rebase origin/main   # final sync
   git checkout main && git merge feature/<name>
   git push origin main
   git branch -d feature/<name> && git push origin --delete feature/<name>
