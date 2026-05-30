@@ -1,0 +1,34 @@
+# scoring-weights.yaml
+# Configurable thresholds for the NIFTY options-selling screener.
+# Total max score: 100. A strike must reach min_total_score to be recommended.
+# Tune these values after observing real outcomes (see data/history.db → reports).
+
+# ── Hard filter thresholds (applied BEFORE scoring; failing = immediate reject) ──────────────
+min_distance_points: 350      # strike must be this many points from current spot
+min_premium: 80               # minimum LTP in ₹ — ₹50 is too low for NIFTY (lot=75, brokerage eats margin)
+min_oi: 500                   # minimum open interest (contracts) — filters illiquid strikes with wide spreads
+                              # tune upward (1000–2000) once you observe real chain data
+delta_range: [0.10, 0.15]     # absolute delta band — outside this = rejected
+
+# ── Phase 1 scoring weights (active — no indicator compute needed) ───────────────────────────
+delta_score: 35               # delta sits in [0.10, 0.15]  — core method, highest weight
+ivr_score: 30                 # IVR ≥ ivr_threshold         — core method, richness of premium
+max_pain_score: 20            # strike beyond max pain       — expiry drift / pin protection
+pcr_score: 15                 # PCR near 1.0 (sideways)     — market mood confirmation
+# Phase 1 total: 100 pts
+
+# ── Phase 2 scoring additions (deferred — requires indicators.py + NIFTY candle history) ─────
+# Uncomment and rebalance when Phase 2 is built:
+# rsi_score: 10               # RSI(14) in rsi_range (neutral/sideways market)
+# ma_alignment_score: 10      # strike aligned with 200-MA trend direction
+# (reduce delta_score to 25 and ivr_score to 20 when Phase 2 activates)
+
+# ── Secondary thresholds ──────────────────────────────────────────────────────────────────────
+ivr_threshold: 50             # IVR above this → awarded ivr_score; below → flag ⚠️ in report
+max_pain_buffer: 100          # minimum points beyond max pain to earn max_pain_score
+pcr_range: [0.8, 1.2]         # "near 1.0" band for earning pcr_score
+# Phase 2 thresholds (deferred):
+# rsi_range: [40, 60]         # neutral RSI band for rsi_score
+
+# ── Recommendation gate ───────────────────────────────────────────────────────────────────────
+min_total_score: 70           # strikes scoring below this → SKIP TODAY

@@ -1,0 +1,24 @@
+# Trading Screener — Python dependencies
+# Install: pip install -r requirements.txt
+
+# ── Upstox API client ─────────────────────────────────────────────────────────
+upstox-python-sdk>=2.27.0     # official SDK (OptionsApi, HistoryV3Api); auto-generated from OpenAPI spec
+
+# ── TOTP login (unattended daily token) ───────────────────────────────────────
+pyotp>=2.9.0                  # TOTP code generation for scripted Upstox login
+requests>=2.31.0              # HTTP for the TOTP login flow + Telegram notify
+
+# ── Data compute ─────────────────────────────────────────────────────────────
+pandas>=2.0.0                 # time-series manipulation (indicators, IVR history)
+numpy>=1.26.0                 # numerical ops (RSI, Bollinger, percentile)
+
+# ── Config + env ─────────────────────────────────────────────────────────────
+pyyaml>=6.0.1                 # load scoring-weights.yaml
+python-dotenv>=1.0.0          # load .env secrets
+
+# ── Persistence ───────────────────────────────────────────────────────────────
+sqlalchemy>=2.0.0             # SQLite ORM for iv_history + reports tables
+
+# ── Testing ──────────────────────────────────────────────────────────────────
+pytest>=8.0.0
+pytest-cov>=4.0.0             # coverage reports
