@@ -1,7 +1,7 @@
 # Trading Screener — Build Plan
 
 > Daily NIFTY options-selling screener. Runs locally on a schedule, pulls the live option chain
-> **(strikes + OI + premium + Greeks + IV + spot + PCR) in one call from the Upstox API**,
+> **(strikes + OI + premium + Greeks + IV + spot) in one call from the Groww API**,
 > applies the user's selling rules through a Skill, computes indicators/scoring in Python
 > scripts, and delivers a report to Telegram.
 
@@ -20,56 +20,61 @@ this project turns that checklist into an automated, repeatable screen.
 |---|---|---|
 | Market | India / NIFTY (NSE) | User's market |
 | Execution | Local Mac (scheduled) | Broker APIs block datacenter IPs; local scripts only run locally |
-| Data source | **Upstox Developer API** via the **official `upstox-python-sdk`** (single source) | Option Chain API returns market data **and** Greeks together — one call, no merge |
+| Data source | **Groww Trading API** via the **official `growwapi` SDK** (single source) | `get_option_chain()` returns market data **and** Greeks together — one call, no merge |
 | Delivery | Telegram Bot API (HTTP) | Mobile-first, no email setup |
 
-**Why Upstox (single source):** its Option Chain API returns, per strike, both the **market data**
-(LTP, OI, volume, bid/ask) **and** the **Greeks** (delta/gamma/theta/vega/IV) plus the underlying
-**spot price** and **PCR** — in a single response. This collapses the data layer to one provider
-and one call (no second source, no strike-merge). Indices are first-class
-(`NSE_INDEX|Nifty 50`, `NSE_INDEX|India VIX`). The earlier Kite-MCP and Angel-One-SmartAPI plans
-are retired.
+**Why Groww (single source):** `get_option_chain(exchange, underlying, expiry_date)` returns,
+per strike, both **market data** (LTP, OI, volume) **and** **Greeks** (delta/gamma/theta/vega/IV)
+plus the underlying **spot price** — in one call. PCR is computed from the chain OI (1 line, data
+already in memory). Auth is a **permanent API key** — no daily OAuth/TOTP dance. The earlier
+Upstox, Kite-MCP, and Angel-One-SmartAPI plans are retired.
 
 ---
 
-## 2. Data source — Upstox Developer API
+## 2. Data source — Groww Trading API
 
-All data is fetched through the **official `upstox-python-sdk`** (v2.27.0+, auto-generated from
-Upstox's OpenAPI spec), wrapped in a small client in `scripts/` (no MCP). Auth is OAuth2 with a
-daily access token; unattended runs use a scripted TOTP login (see §2.3). The SDK also offers a
-`Configuration(sandbox=True)` mode used for the first dry run.
+All data is fetched through the **official `growwapi` SDK** (v1.5.0+), wrapped in
+`scripts/groww_client.py` (no MCP). Auth is a **permanent API key** read once from `.env` —
+no daily token refresh, no TOTP, no OAuth complexity.
 
-### 2.1 Option Chain API — the workhorse (one call)
-SDK: `OptionsApi.get_put_call_option_chain(instrument_key="NSE_INDEX|Nifty 50", expiry_date=...)`
-(REST equivalent `GET /option/chain`). Per strike, for **call and put**:
-- **Market data:** `ltp`, `close_price`, `volume`, `oi` (open interest), `bid/ask price+qty`, `prev_oi`
-- **Greeks:** `delta`, `gamma`, `theta`, `vega`, `iv` (implied volatility), `pop` (prob. of profit)
-- **Strike-level extras:** underlying `spot price`, `pcr` (put-call ratio)
+### 2.1 Option Chain — the workhorse (one call)
+```python
+client.get_option_chain(exchange="NSE", underlying="NIFTY", expiry_date="YYYY-MM-DD")
+```
+Per strike, for **call and put**:
+- **Market data:** `ltp`, `oi` (open interest), `volume`
+- **Greeks:** `delta`, `gamma`, `theta`, `vega`, `rho`, `iv` (implied volatility)
+- **Spot:** `underlying_ltp` — current NIFTY spot price
+- **PCR:** ⚠️ not in response → **computed: `sum(put_oi) / sum(call_oi)` across all strikes (1 line)**
 
-So OI, premium, delta, IV, spot, and PCR all arrive together — **no merge needed**.
+### 2.2 Historical Candle Data — for indicators (Phase 2)
+```python
+client.get_historical_candle_data(
+    trading_symbol, exchange, segment,
+    start_time, end_time, interval_in_minutes=1440   # daily
+)
+```
+- NIFTY OHLC (daily, up to 3 years) → RSI(14), MA(200) when Phase 2 activates.
+- Returns: timestamp, open, high, low, close, volume per candle.
 
-### 2.2 Historical Candle Data (V3) — for indicators
-SDK: `HistoryV3Api` (REST equivalent
-`GET /v3/historical-candle/{instrument_key}/{unit}/{interval}/{to_date}/{from_date}`).
-- NIFTY OHLC series (`NSE_INDEX|Nifty 50`) → RSI(14), MA(20/50/200), Bollinger.
-- India VIX series (`NSE_INDEX|India VIX`) → IVR proxy (VIX percentile).
-- India VIX current value → quote or latest candle.
+### 2.3 Expiry resolution
+No built-in expiry lookup. Resolution: call `get_all_instruments()` → download instrument CSV
+→ filter rows where `underlying=NIFTY`, `instrument_type=options` → find nearest future expiry date.
+This CSV is cached; refresh weekly or on first run.
 
-### 2.3 Auth (the one operational wrinkle)
-- OAuth2 Authorization-Code flow: redirect → `code` → exchange for `access_token`.
-- **Token expires daily (~3:30 AM IST)** → generate a fresh one each morning before the run.
-- **The SDK does not automate the headless login** — it only exchanges a `code` for a token and
-  accepts a token you set on `Configuration`. So this step is ours regardless of SDK vs. raw.
-- **Unattended login:** script the login to obtain the auth `code` without a browser, using
-  Upstox **TOTP** (enable in the Upstox profile) + PIN (`requests` + `pyotp`), exchange for the
-  token, then inject it into the SDK `Configuration.access_token`. Isolate this in
-  `scripts/upstox_client.py` and cache the token for the day. (The unofficial `upstox-totp`
-  package does this too, but we keep it as our own thin step, not a hard dependency.)
+### 2.4 Auth — zero complexity
+```python
+from growwapi import GrowwAPI
+client = GrowwAPI(os.getenv("GROWW_API_KEY"))
+```
+API key is permanent — loaded from `.env` at startup, no refresh logic, no token caching.
+`run.sh` no longer needs a token-refresh step.
 
-### 2.4 IVR
-- **Now:** India VIX 52-week **percentile** (from Upstox VIX history) as the NIFTY IVR proxy.
-- **Later:** accumulate daily **ATM IV** (from the Upstox chain) into SQLite for a true
-  per-strike IVR once enough history exists; degrade gracefully until then.
+### 2.5 IVR
+- **Now:** Each run seeds `iv_history` with today's ATM IV (from the chain). Once 30+ days
+  accumulate, `ivr.py` computes a true ATM IV rank against our own history.
+- **Day 1–30:** IVR not scored — ATM IV shown in the report as an info signal only.
+  No VIX dependency. The IVR scoring activates automatically once history is sufficient.
 
 ---
 
@@ -90,26 +95,26 @@ TradingScrenner/
 │   ├── options_checklist.md       # original trading rules reference
 │   └── decisions/                 # architecture decision records (ADRs)
 ├── scripts/
-│   ├── upstox_client.py           # OAuth/TOTP auth + option chain + historical candles + VIX
-│   ├── indicators.py              # RSI, MA(20/50/200), Bollinger
-│   ├── ivr.py                     # VIX-percentile proxy + ATM-IV-history IVR
+│   ├── groww_client.py            # Groww API key auth + option chain + historical candles
+│   ├── indicators.py              # RSI, MA(200) — Phase 2
+│   ├── ivr.py                     # ATM-IV rank from iv_history — activates after 30+ days
 │   ├── max_pain.py                # max pain from chain OI
 │   ├── scoring.py                 # strike scoring against weights
 │   ├── report_builder.py          # format Telegram markdown report
 │   └── notify.py                  # Telegram Bot API send
 ├── data/
 │   ├── history.db                 # SQLite — iv_history, reports
-│   └── cache/                     # daily token + raw chain snapshots
+│   └── cache/                     # instrument CSV cache + chain snapshots
 ├── scheduling/
 │   ├── com.trading.screener.plist # launchd job (04:00 UTC weekdays)
-│   └── run.sh                     # wrapper: Upstox token refresh + headless claude -p
+│   └── run.sh                     # wrapper: headless claude -p (no token refresh needed)
 ├── logs/
 ├── tests/
 │   ├── test_scoring.py
 │   ├── test_indicators.py
 │   ├── test_max_pain.py
 │   ├── test_ivr.py
-│   └── test_upstox_client.py      # parse logic against a captured chain sample
+│   └── test_groww_client.py       # parse logic against a captured chain sample
 ├── .env.example
 ├── .gitignore
 ├── CLAUDE.md
@@ -117,8 +122,8 @@ TradingScrenner/
 └── requirements.txt
 ```
 
-No `.mcp.json` and no `pcr.py` — there is no MCP (Upstox is accessed via the official SDK), and
-PCR comes straight from the Upstox chain response.
+No `.mcp.json` and no `pcr.py` — there is no MCP (Groww is accessed via the official SDK), and
+PCR is computed from chain OI (`sum(put_oi) / sum(call_oi)`) — data already in memory.
 
 ---
 
@@ -129,7 +134,7 @@ The skill **orchestrates and judges**; deterministic math lives in `scripts/`.
 
 `SKILL.md` workflow when invoked:
 1. Load `checklist.md` (rules) and `scoring-weights.yaml` (thresholds).
-2. Take the Upstox chain (strikes + OI/LTP + delta/IV + spot + PCR) + computed indicators.
+2. Take the Groww chain (strikes + OI/LTP + delta/IV + spot) + computed PCR + indicators.
 3. Score every strike (delegating math to `scripts/scoring.py`).
 4. Decide top call / top put, or **SKIP TODAY** with reason if nothing clears the threshold.
 5. Write the human-readable reasoning + risk flags.
@@ -155,39 +160,39 @@ min_distance_points: 350    # strike distance from spot (checklist rule)
 
 `checklist.md` = copy of [options_checklist.md](../options_checklist.md), kept in sync.
 
-### 4.2 Data client — `scripts/upstox_client.py`
-Single network module; **wraps the official `upstox-python-sdk`** and exposes our own narrow
-interface: (a) auth — scripted TOTP login → daily access token, cached in `data/cache/`, set on
-the SDK `Configuration`; (b) `get_option_chain(expiry)` (via `OptionsApi.get_put_call_option_chain`)
-→ normalized per-strike dict with OI, LTP, delta, IV, spot, PCR; (c) `get_candles(instrument_key,
-...)` (via `HistoryV3Api`) for NIFTY + VIX history; (d) nearest **unexpired** expiry resolution
-(via `OptionsApi.get_option_contracts`). The SDK choice stays behind this interface — nothing
-downstream imports the SDK.
+### 4.2 Data client — `scripts/groww_client.py`
+Single network module; **wraps the official `growwapi` SDK** and exposes our own narrow
+interface: (a) auth — `GrowwAPI(os.getenv("GROWW_API_KEY"))` at startup, permanent key, no
+refresh; (b) `get_option_chain(expiry)` (via `client.get_option_chain()`) → normalized per-strike
+dict with OI, LTP, delta, IV, spot; PCR computed here from OI; (c) `get_candles(symbol, ...)`
+(via `client.get_historical_candle_data()`) for NIFTY OHLC; (d) `get_nearest_expiry()` — filters
+`get_all_instruments()` CSV for NIFTY options, returns nearest future date (CSV cached in
+`data/cache/`). The SDK stays behind this interface — nothing downstream imports it.
 
 ### 4.3 Scripts — compute (pure functions, no network)
 - `indicators.py` — `calculate_rsi(prices, 14)`, `calculate_ma(prices, n)`,
   `calculate_bollinger(prices, 20, 2)`.
-- `ivr.py` — `vix_percentile(vix_history)` (primary); `atm_iv_rank(iv_history)` once history
-  exists; returns value + `source` + `confidence`.
+- `ivr.py` — `atm_iv_rank(iv_history)` once 30+ days of history exist; returns value + `source`
+  + `confidence`. Day 1–30: returns `None` (shown as info-only in report, not scored).
 - `max_pain.py` — `max_pain(chain)` from per-strike call/put OI.
 - `scoring.py` — `score_strike(strike, market, weights) -> {score, reasons, recommended}`.
-- `report_builder.py` — render Telegram markdown (format in architecture.md).
+- `report_builder.py` — render Telegram markdown (format in docs/architecture.md §11).
 - `notify.py` — POST to `https://api.telegram.org/bot<token>/sendMessage`; secrets from `.env`.
 
-(PCR is read directly from the Upstox chain — no separate script.)
+PCR is computed in `groww_client.py` (`sum(put_oi) / sum(call_oi)`) — no separate script.
 
 ### 4.4 Persistence — SQLite (`data/history.db`)
 - `iv_history(date, symbol, atm_iv, india_vix)` — appended daily; powers IVR over time.
 - `reports(date, symbol, payload_json, sent_ok)` — every report, for backtesting.
 
 ### 4.5 Scheduling — local launchd
-- `scheduling/run.sh`: (1) refresh Upstox access token (TOTP login), (2) run headless
-  `claude -p "<routine prompt>"` in the project dir, (3) log to `logs/`.
+- `scheduling/run.sh`: (1) run headless `claude -p "<routine prompt>"` in the project dir
+  (no token refresh step — Groww API key is permanent), (2) log to `logs/`.
 - `scheduling/com.trading.screener.plist`: launchd job at **04:00 UTC** (= 09:30 IST), Mon–Fri.
   Mac must be awake at run time.
-- Routine prompt instructs Claude to: fetch chain + candles via `upstox_client.py` → run compute
-  scripts → invoke the skill → build report → send via `notify.py` → persist. Includes
-  weekday/holiday guard and "SKIP TODAY" path.
+- Routine prompt instructs Claude to: fetch chain via `groww_client.py` → run compute scripts →
+  invoke the skill → build report → send via `notify.py` → persist. Includes weekday/holiday
+  guard and "SKIP TODAY" path.
 
 ---
 
@@ -195,26 +200,22 @@ downstream imports the SDK.
 
 ### Phase 0 — Scaffold
 - [ ] Create folder structure; `git init`; `.gitignore` (`.env`, `data/`, `logs/`, `__pycache__`).
-- [ ] `.env.example`: Telegram (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`); Upstox
-      (`UPSTOX_API_KEY`, `UPSTOX_API_SECRET`, `UPSTOX_REDIRECT_URI`, `UPSTOX_TOTP_SECRET`,
-      `UPSTOX_PIN`, `UPSTOX_MOBILE`).
-- [ ] `requirements.txt`: `upstox-python-sdk`, `pyotp`, `requests`, `pandas`, `numpy`, `pyyaml`,
-      `python-dotenv`, `sqlalchemy`, `pytest`. (`pyotp`+`requests` drive the TOTP login step;
-      the SDK handles all data calls.)
-- [ ] `CLAUDE.md` (project context) + `README.md` (setup, incl. Upstox app creation + TOTP).
+- [ ] `.env.example`: Telegram (`TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`); Groww (`GROWW_API_KEY`).
+- [ ] `requirements.txt`: `growwapi`, `requests`, `pandas`, `numpy`, `pyyaml`, `python-dotenv`,
+      `sqlalchemy`, `pytest`.
+- [ ] `CLAUDE.md` (project context) + `README.md` (setup: subscribe to Groww API, paste key).
 
 ### Phase 1 — Connectivity
-- [ ] Create an Upstox developer app → API key + secret + redirect URI; enable TOTP.
-- [ ] `scripts/upstox_client.py`: wrap the SDK; implement scripted TOTP login → access token set
-      on the SDK `Configuration` (cache for the day). Exercise first in `sandbox=True` mode.
-- [ ] Fetch the NIFTY option chain (`get_put_call_option_chain`) for the nearest unexpired
-      expiry; confirm per-strike `oi, ltp, delta, iv, spot, pcr` are present; print a sample.
-- [ ] Fetch NIFTY + India VIX historical candles; confirm series for indicators + IVR proxy.
+- [ ] Subscribe to Groww Trading API → copy API key into `.env` as `GROWW_API_KEY`.
+- [ ] `scripts/groww_client.py`: init `GrowwAPI(key)`; implement `get_nearest_expiry()` (filter
+      instruments CSV); implement `get_option_chain(expiry)` → print a sample chain and confirm
+      per-strike `oi, ltp, delta, iv, spot` are present; compute and log PCR.
+- [ ] Fetch NIFTY historical OHLC candles (daily, 200 days); confirm series shape.
 - [ ] Create Telegram bot (@BotFather) + chat id (@userinfobot); send a test via `notify.py`.
 
 ### Phase 2 — Compute layer + tests
-- [ ] Implement `indicators.py`, `max_pain.py`, `ivr.py`, `scoring.py` with unit tests
-      (and `upstox_client.py` parse test against a captured chain sample).
+- [ ] Implement `max_pain.py`, `ivr.py`, `scoring.py` with unit tests
+      (and `groww_client.py` parse test against a captured chain JSON sample).
 - [ ] Implement `report_builder.py`; snapshot-test the rendered report.
 
 ### Phase 3 — Skill + persistence
@@ -238,10 +239,9 @@ downstream imports the SDK.
 ## 6. Verification
 
 - **Unit tests** (`pytest tests/`) for pure scripts (scoring, indicators, max pain, IVR) and the
-  `upstox_client.py` chain-parser against a captured sample.
-- **Live shape check** (Phase 1) — exercise the client in SDK `sandbox=True` first, then confirm
-  the Upstox chain response contains `oi, ltp, delta, iv, spot, pcr` per strike as assumed, and
-  indices return candles.
+  `groww_client.py` chain-parser against a captured chain JSON sample.
+- **Live shape check** (Phase 1) — confirm the Groww chain response contains
+  `oi, ltp, delta, iv, underlying_ltp` per strike as documented; confirm NIFTY candles return.
 - **End-to-end dry run** — `claude -p` once; confirm report correctness + Telegram delivery
   *before* enabling the schedule.
 - **First-week monitoring** — eyeball scheduled reports vs. the checklist before acting on them.
@@ -249,8 +249,9 @@ downstream imports the SDK.
 ---
 
 ## 7. Notes
-- Secrets live only in `.env` (git-ignored): Telegram + Upstox creds. Never commit tokens.
-- IVR is intentionally a VIX proxy at launch — documented behavior, not a bug.
+- Secrets live only in `.env` (git-ignored): Telegram + Groww API key. Never commit tokens.
+- IVR scoring is inactive for the first 30 runs — by design, not a bug. ATM IV is shown in the
+  report as an info signal and seeds `iv_history` from day one.
 - The system screens and reports; it does **not** place orders (no order endpoints used).
-- Instrument keys: NIFTY = `NSE_INDEX|Nifty 50`; India VIX = `NSE_INDEX|India VIX`. Always
-  resolve the nearest **unexpired** expiry for the chain.
+- Instrument identification: use `get_all_instruments()` CSV; NIFTY options filter:
+  `underlying=NIFTY`, `exchange=NSE`. Always resolve the nearest **unexpired** expiry.

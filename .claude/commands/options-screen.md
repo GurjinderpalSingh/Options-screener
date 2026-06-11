@@ -4,7 +4,7 @@ Load and follow the full workflow in `.claude/skills/options-selling-rules/SKILL
 all 10 steps in sequence:
 
 1. Trading-day guard (weekend / NSE holiday → exit cleanly)
-2. Fetch option chain + candles via `scripts/upstox_client.py`
+2. Fetch option chain + candles via `scripts/groww_client.py`
 3. Compute indicators, IVR, max pain via `scripts/`
 4. Apply hard filters from `.claude/skills/options-selling-rules/checklist.md`
 5. Score surviving strikes using `.claude/skills/options-selling-rules/scoring-weights.yaml`

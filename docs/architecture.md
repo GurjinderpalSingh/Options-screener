@@ -8,22 +8,23 @@ see [.claude/plan.md](../.claude/plan.md); for the trading rules see
 
 ## 1. Design principles
 
-1. **One source, one call.** The **Upstox** Option Chain API returns market data **and** Greeks
-   together per strike (plus spot + PCR), so the data layer is a single provider with no
-   strike-merge. Sensibull/Opstra are excluded (no public API); Kite (no Greeks) and Angel One
-   SmartAPI (Greeks split from OI/LTP, index quirks) were evaluated and dropped.
-2. **Fetch ready-made; compute only the rest.** Upstox gives OI, premium, delta, IV, spot, PCR.
-   We compute only what no API provides: indicators (RSI/MA/Bollinger), max pain, IVR, scoring.
-3. **Network in one module; everything else pure.** `scripts/upstox_client.py` — which **wraps
-   the official `upstox-python-sdk`** — is the only thing that touches the network. The SDK
-   choice stays behind this module; nothing downstream imports it. All math is pure and
-   unit-tested in `scripts/`.
+1. **One source, one call.** The **Groww** `get_option_chain()` returns market data **and**
+   Greeks together per strike (plus spot), so the data layer is a single provider with no
+   strike-merge. PCR is computed from chain OI (1 line — data already in memory).
+   Sensibull/Opstra (no API), Kite (no Greeks), Angel One SmartAPI (Greeks split from data),
+   and Upstox (daily OAuth/TOTP complexity) were evaluated and dropped.
+2. **Fetch ready-made; compute only the rest.** Groww gives OI, premium, delta, IV, spot.
+   We compute only what the API doesn't provide: PCR (from chain OI), max pain, IVR, scoring.
+3. **Network in one module; everything else pure.** `scripts/groww_client.py` — which **wraps
+   the official `growwapi` SDK** — is the only thing that touches the network. The SDK stays
+   behind this module; nothing downstream imports it. All math is pure and unit-tested in
+   `scripts/`.
 4. **Skill = orchestration + judgment.** The Skill sequences the run, applies the rules, writes
    the narrative/risk flags, and makes the skip/no-skip call.
 5. **Local-first.** Everything runs on the Mac (broker APIs block datacenter IPs; local scripts
    aren't reachable from the cloud).
-6. **Graceful degradation.** Missing or low-confidence data (IVR history, an Upstox outage)
-   degrades to a documented fallback rather than failing silently.
+6. **Graceful degradation.** Missing or low-confidence data (IVR history not yet sufficient,
+   a Groww API outage) degrades to a documented fallback rather than failing silently.
 
 ---
 
@@ -34,7 +35,7 @@ see [.claude/plan.md](../.claude/plan.md); for the trading rules see
                               │
                               ▼
                     scheduling/run.sh
-                    (Upstox TOTP login → fresh access token → claude -p → log)
+                    (claude -p → log  — no token refresh, Groww key is permanent)
                               │
                               ▼
               ┌──────────────────────────────────┐
@@ -45,12 +46,12 @@ see [.claude/plan.md](../.claude/plan.md); for the trading rules see
        ┌──────────┘                          └──────────────┐
        ▼  (I/O — fetch)                                      ▼  (compute)
 ┌──────────────────────────────────┐              ┌──────────────────────┐
-│  scripts/upstox_client.py        │              │  scripts/ (pure)     │
-│  upstox-python-sdk (official)    │              │  indicators, ivr,    │
-│  • Option Chain: OI, LTP, delta, │              │  max_pain, scoring,  │
-│    IV, spot, PCR  (ONE call)     │   ── data ──▶│  report_builder      │
-│  • Historical candles (NIFTY,VIX)│              └──────────────────────┘
-│  • OAuth/TOTP → SDK token        │                       │
+│  scripts/groww_client.py         │              │  scripts/ (pure)     │
+│  growwapi SDK (official)         │              │  ivr, max_pain,      │
+│  • Option Chain: OI, LTP, delta, │              │  scoring,            │
+│    IV, spot  (ONE call)          │   ── data ──▶│  report_builder      │
+│  • Historical candles (NIFTY)    │              └──────────────────────┘
+│  • API key auth (permanent)      │                       │
 └──────────────────────────────────┘                       │
                   └─────────────────────┬─────────────────-┘
                                         ▼
@@ -72,13 +73,13 @@ see [.claude/plan.md](../.claude/plan.md); for the trading rules see
 
 ## 3. Data-flow sequence (one daily run)
 
-1. **launchd** fires `run.sh`: scripted Upstox TOTP login → fresh daily access token (cached),
-   then start headless Claude with the routine prompt.
+1. **launchd** fires `run.sh`: start headless Claude with the routine prompt (no token refresh
+   needed — Groww API key is permanent, loaded from `.env`).
 2. **Trading-day guard** — weekend/NSE holiday → send nothing (or "market closed") and exit.
 3. **Resolve expiry** — nearest **unexpired** weekly expiry for NIFTY.
-4. **Fetch chain (one call):** `upstox_client.get_option_chain(expiry)` → per strike: OI, LTP,
-   volume, bid/ask, **delta, IV**, plus underlying **spot** and **PCR**.
-5. **Fetch candles:** NIFTY OHLC history (indicators) + India VIX history (IVR proxy).
+4. **Fetch chain (one call):** `groww_client.get_option_chain(expiry)` → per strike: OI, LTP,
+   volume, **delta, IV**, plus underlying **spot**. PCR computed here from chain OI.
+5. **Fetch candles:** NIFTY OHLC history (200 days, for Phase 2 indicators).
 6. **Compute (scripts):** RSI(14), MA(20/50/200), Bollinger; max pain (from chain OI); IVR
    (VIX percentile now, ATM-IV rank once history exists). PCR is taken from the chain directly.
 7. **Score (skill → scoring.py):** each strike scored against `scoring-weights.yaml`; pick top
@@ -93,9 +94,9 @@ see [.claude/plan.md](../.claude/plan.md); for the trading rules see
 
 | Component | Type | Responsibility | Does NOT do |
 |---|---|---|---|
-| `scheduling/` (launchd + run.sh) | Infra | Trigger daily, refresh Upstox token, run Claude, log | Trading logic |
+| `scheduling/` (launchd + run.sh) | Infra | Trigger daily, run Claude, log (no token refresh) | Trading logic |
 | Skill `options-selling-rules` | Orchestration | Sequence run, apply rules, narrative, skip call | Heavy math (delegates to scripts) |
-| `scripts/upstox_client.py` (wraps official `upstox-python-sdk`) | I/O | Auth + option chain (OI/LTP/delta/IV/spot/PCR) + candles | Indicators, scoring |
+| `scripts/groww_client.py` (wraps official `growwapi` SDK) | I/O | API key auth + option chain (OI/LTP/delta/IV/spot) + PCR compute + candles | Indicators, scoring |
 | `scripts/*` (compute) | Compute | Indicators, max pain, IVR, scoring, report, notify | Network fetch (except the client) |
 | SQLite | Storage | IV history, report history | Logic |
 
@@ -104,39 +105,37 @@ see [.claude/plan.md](../.claude/plan.md); for the trading rules see
 
 ---
 
-## 5. Data-source matrix (all Upstox)
+## 5. Data-source matrix (all Groww)
 
-All fetches go through the **official `upstox-python-sdk`** (`OptionsApi`, `HistoryV3Api`),
-wrapped by `scripts/upstox_client.py`.
+All fetches go through the **official `growwapi` SDK**, wrapped by `scripts/groww_client.py`.
 
 | Signal | Source | Fetched or computed |
 |---|---|---|
-| Option chain: strikes, OI, LTP, volume, bid/ask | Upstox Option Chain API | Fetched |
-| **Delta / IV (+ gamma/theta/vega, POP)** | Upstox Option Chain API | **Fetched (same call)** |
-| Underlying spot price | Upstox Option Chain API | Fetched |
-| **PCR** | Upstox Option Chain API | **Fetched (no compute)** |
-| Daily OHLC (history) | Upstox Historical Candle V3 | Fetched |
-| India VIX (current + history) | Upstox (`NSE_INDEX\|India VIX`) | Fetched |
-| RSI / MA / Bollinger | `scripts/indicators.py` | Computed |
-| IVR | `scripts/ivr.py` | Computed — VIX percentile now; ATM-IV rank later |
+| Option chain: strikes, OI, LTP, volume | Groww `get_option_chain()` | Fetched |
+| **Delta / IV (+ gamma/theta/vega/rho)** | Groww `get_option_chain()` | **Fetched (same call)** |
+| Underlying spot price | Groww `get_option_chain()` (`underlying_ltp`) | Fetched |
+| **PCR** | Chain OI | **Computed: `sum(put_oi)/sum(call_oi)` — 1 line** |
+| Daily OHLC (history) | Groww `get_historical_candle_data()` (daily) | Fetched |
+| IVR | `scripts/ivr.py` | Computed — ATM-IV rank from `iv_history` (active after 30+ days) |
 | Max pain | `scripts/max_pain.py` (from chain OI) | Computed |
+| RSI / MA | `scripts/indicators.py` | Computed — Phase 2 |
 | Strike score / recommendation | `scripts/scoring.py` + skill | Computed |
 
 ---
 
 ## 6. IVR strategy
 
-No India API exposes IV Rank, so it is derived locally in two stages:
+No India API exposes IV Rank directly, so it is built from our own accumulated data:
 
-- **Stage 1 — VIX percentile proxy (day one).** India VIX is a 30-day IV measure for NIFTY; its
-  percentile over the trailing ~52 weeks is a sound proxy for NIFTY IVR and is immediately
-  available from Upstox VIX history. `ivr.py` returns the value plus `source="vix_proxy"` and a
-  confidence flag.
-- **Stage 2 — true per-strike IVR (over time).** Each run appends the chain's **ATM IV** to
-  `iv_history`. Once ~52 weeks of snapshots accrue, `ivr.py` ranks current ATM IV against that
-  real history. Until then it falls back to Stage 1.
+- **Day 1–30 (bootstrapping).** No IVR scoring yet. Each run appends the chain's **ATM IV**
+  (from `get_option_chain()`) to `iv_history`. ATM IV is shown in the report as an info signal
+  so the reader has context, but it is not scored.
+- **After 30+ days (true IVR).** `ivr.py` computes ATM IV rank: where does today's ATM IV sit
+  relative to our own 30–365 day history? Returns `ivr_value`, `source="atm_iv_rank"`, and
+  `confidence` (based on history length). IVR scoring activates automatically.
 
-Intentional, documented behavior — useful from day one, improving as history accrues.
+This is better than a VIX proxy — it is the real per-strike IV rank for NIFTY, derived from
+actual chain data. No external VIX dependency required. Improves continuously as history accrues.
 
 ---
 
@@ -144,17 +143,18 @@ Intentional, documented behavior — useful from day one, improving as history a
 
 - **Local launchd**, not cloud (broker IP blocking + local scripts unreachable remotely).
 - **Time:** 04:00 UTC = 09:30 IST, Mon–Fri. The Mac must be awake (power-schedule / `caffeinate`).
-- **Trigger:** `run.sh` refreshes the Upstox token, then runs `claude -p "<routine prompt>"` in
-  the project directory so the scripts are in scope.
+- **Trigger:** `run.sh` runs `claude -p "<routine prompt>"` in the project directory — no
+  token-refresh step needed.
 
-### Daily authentication (the one operational wrinkle)
-Upstox uses OAuth2 with an access token that **expires daily (~3:30 AM IST)**. The official SDK
-does **not** automate this login — it only exchanges an auth `code` for a token and accepts a
-token you set on `Configuration`. So for an unattended run, `scripts/upstox_client.py` performs a
-**scripted TOTP login** (Upstox API key/secret + mobile + PIN + TOTP from the secret, via
-`requests` + `pyotp`) to obtain the auth `code`, exchanges it for a fresh access token, sets that
-token on the SDK `Configuration`, and caches it for the day. This is the only fiddly setup step;
-once working it is fully hands-off (no browser, no manual login).
+### Authentication — zero operational overhead
+Groww uses a **permanent API key** (no expiry, no daily refresh). Setup is one-time only:
+subscribe to the Groww Trading API → copy the key into `.env` as `GROWW_API_KEY`. At runtime:
+```python
+from growwapi import GrowwAPI
+client = GrowwAPI(os.getenv("GROWW_API_KEY"))
+```
+No OAuth flow, no TOTP, no token caching, no `pyotp` dependency. `run.sh` is a straight
+`claude -p` call — the single biggest operational simplification over Upstox.
 
 ---
 
@@ -163,8 +163,8 @@ once working it is fully hands-off (no browser, no manual login).
 | Failure | Behavior |
 |---|---|
 | Weekend / NSE holiday | No-op (or one-line "market closed"); no false report |
-| Upstox auth fails | Retry login (3×, backoff); else alert to Telegram + log, skip run |
-| Upstox chain/candle fetch fails | Retry; on persistent failure, alert + log |
+| Groww API key invalid / expired | Alert to Telegram + log, skip run (key is permanent — failure means key was revoked or subscription lapsed) |
+| Groww chain/candle fetch fails | Retry (3×, backoff); on persistent failure, alert + log |
 | Insufficient IV history | IVR falls back to VIX-percentile proxy with confidence flag |
 | No strike clears threshold | Send **SKIP TODAY** with reason (valid, useful outcome) |
 | Telegram send fails | Log + retry; report still persisted to SQLite |
@@ -177,8 +177,7 @@ once working it is fully hands-off (no browser, no manual login).
 CREATE TABLE iv_history (
   date       TEXT,        -- YYYY-MM-DD
   symbol     TEXT,        -- e.g. NIFTY
-  atm_iv     REAL,        -- ATM implied volatility (from Upstox chain)
-  india_vix  REAL,        -- India VIX close (from Upstox)
+  atm_iv     REAL,        -- ATM implied volatility (from Groww chain)
   PRIMARY KEY (date, symbol)
 );
 
@@ -191,15 +190,16 @@ CREATE TABLE reports (
 );
 ```
 
-`iv_history` powers the IVR upgrade; `reports` powers later backtesting against actual outcomes.
+`iv_history` accumulates ATM IV from the Groww chain — powers IVR once 30+ days exist.
+`reports` powers later backtesting against actual outcomes.
 
 ---
 
 ## 10. Security
 
-- All secrets live in `.env` (git-ignored): Telegram bot token + chat id; Upstox
-  `api_key`/`api_secret`/`redirect_uri`/`totp_secret`/`pin`/`mobile`. `.env.example` holds
-  placeholders only. The cached daily token lives in `data/cache/` (also git-ignored).
+- All secrets live in `.env` (git-ignored): Telegram bot token + chat id; `GROWW_API_KEY`.
+  `.env.example` holds placeholders only. Groww instrument CSV cache lives in `data/cache/`
+  (also git-ignored).
 - `data/` and `logs/` are git-ignored (account-linked data).
 - The system is **read-only with respect to the broker** — it screens and reports, it does not
   place orders (no order endpoints are called).
@@ -236,9 +236,9 @@ The `IVR` line shows its `source` so the reader knows the confidence.
 
 ## 12. Extensibility
 
-- **Add BANKNIFTY / stocks** — same pipeline, change the instrument key.
-- **Swap the data source** — `scripts/upstox_client.py` is the only contract; replacing Upstox
+- **Add BANKNIFTY / stocks** — same pipeline, change the `underlying` parameter.
+- **Swap the data source** — `scripts/groww_client.py` is the only contract; replacing Groww
   with another provider is a single-file change, no impact on scoring.
-- **Probability-of-profit (POP)** — Upstox returns it per strike; can be added to scoring later.
+- **Probability-of-profit (POP)** — check if Groww returns it per strike; can be added to scoring later.
 - **Future US market** — a Tastytrade backend (Greeks + IVR native) could slot in behind the
   same scripts/skill scoring layer.
