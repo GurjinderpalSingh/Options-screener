@@ -37,12 +37,13 @@ delivers a recommendation (or a "SKIP TODAY" call) to Telegram.
 
 ## Core design (read the docs for detail)
 
-- **Single data source: Upstox Developer API.** The Option Chain API returns market data
-  (LTP, OI, volume, bid/ask) **and** Greeks (delta/gamma/theta/vega/IV/POP) **plus** spot and
-  PCR in one call. No strike-merge, no Black-Scholes.
-- **Network in one module.** `scripts/upstox_client.py` wraps the **official `upstox-python-sdk`**
-  and is the only code that touches the network (OAuth/TOTP auth + option chain + historical
-  candles). Everything else is pure, unit-tested compute.
+- **Single data source: Groww Trading API.** `get_option_chain()` returns market data
+  (LTP, OI, volume) **and** Greeks (delta/gamma/theta/vega/IV) **plus** spot per strike in one
+  call. PCR computed from chain OI (1 line). No strike-merge, no Black-Scholes.
+- **Network in one module.** `scripts/groww_client.py` wraps the **official `growwapi` SDK**
+  and is the only code that touches the network (option chain + historical candles).
+  Auth is a permanent API key — no daily token refresh, no TOTP. Everything else is pure,
+  unit-tested compute.
 - **Skill = orchestration + judgment.** The `options-selling-rules` skill sequences the run,
   applies the rules, writes the narrative, and makes the skip/no-skip call.
 - **Local-first.** Runs on the Mac via launchd (04:00 UTC = 09:30 IST, weekdays).
@@ -53,9 +54,8 @@ delivers a recommendation (or a "SKIP TODAY" call) to Telegram.
 
 - **Read-only with respect to the broker.** This system screens and reports only. It must
   **never** place, modify, or cancel orders. Do not call any order endpoints.
-- **Secrets live only in `.env`** (git-ignored): Telegram bot token + chat id; Upstox
-  api_key/api_secret/redirect_uri/totp_secret/pin/mobile. `.env.example` holds placeholders
-  only. Never commit secrets or write them into tracked files.
+- **Secrets live only in `.env`** (git-ignored): Telegram bot token + chat id; Groww API key.
+  `.env.example` holds placeholders only. Never commit secrets or write them into tracked files.
 - **`data/` and `logs/` are git-ignored** (account-linked data).
 
 ## Git workflow
@@ -68,7 +68,7 @@ delivers a recommendation (or a "SKIP TODAY" call) to Telegram.
   git checkout main && git pull origin main
   git checkout -b feature/<short-description>
   ```
-  Naming convention: `feature/<short-description>` — e.g. `feature/upstox-client`,
+  Naming convention: `feature/<short-description>` — e.g. `feature/groww-client`,
   `feature/compute-scripts`, `feature/skill-persistence`, `feature/scheduling`.
 - **Always sync with main before committing or pushing.** Before every commit (and always
   before pushing), pull the latest `main` and rebase the feature branch onto it:
@@ -91,5 +91,5 @@ delivers a recommendation (or a "SKIP TODAY" call) to Telegram.
 ## Conventions
 
 - Compute lives in `scripts/` as pure functions with tests in `tests/`.
-- Only `scripts/upstox_client.py` performs I/O.
+- Only `scripts/groww_client.py` performs I/O.
 - Keep changes aligned with the phased roadmap in [.claude/plan.md](.claude/plan.md).

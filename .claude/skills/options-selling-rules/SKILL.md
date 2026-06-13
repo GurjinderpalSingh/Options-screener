@@ -12,7 +12,7 @@ recommendation (or a clear SKIP TODAY) to Telegram.
 ## Inputs
 - `checklist.md` — the hard rules (loaded at start of every run)
 - `scoring-weights.yaml` — configurable thresholds and point weights
-- Live data from `scripts/upstox_client.py` (option chain + candles)
+- Live data from `scripts/groww_client.py` (option chain + candles)
 - Computed data from `scripts/` (indicators, IVR, max pain)
 
 ## Workflow
@@ -24,22 +24,22 @@ Check today's date (weekday + NSE holiday calendar).
 - NSE holidays: check for declared market holidays and Saturdays/Sundays.
 
 ### Step 2 — Fetch data
-Call `scripts/upstox_client.py` to retrieve:
-1. **Nearest unexpired weekly expiry** (`OptionsApi.get_option_contracts`)
-2. **Full option chain** for that expiry (`OptionsApi.get_put_call_option_chain`) →
-   per-strike: `ltp`, `oi`, `volume`, `bid`, `ask`, `delta`, `gamma`, `theta`, `vega`, `iv`,
-   `pop`, plus underlying `spot_price` and `pcr`
-3. **India VIX history** — 52 weeks (`HistoryV3Api`, `NSE_INDEX|India VIX`) → for IVR proxy
+Call `scripts/groww_client.py` to retrieve:
+1. **Nearest unexpired weekly expiry** — filter `get_all_instruments()` CSV for NIFTY options
+2. **Full option chain** for that expiry (`client.get_option_chain(exchange="NSE", underlying="NIFTY", expiry_date=...)`) →
+   per-strike: `ltp`, `oi`, `volume`, `delta`, `gamma`, `theta`, `vega`, `rho`, `iv`,
+   plus `underlying_ltp` (spot price). PCR computed here: `sum(put_oi) / sum(call_oi)`
 
-> **Phase 2 addition:** NIFTY OHLC history — 200 trading days (`NSE_INDEX|Nifty 50`) for RSI + MA
+> **Phase 2 addition:** NIFTY OHLC history — 200 trading days (`get_historical_candle_data()`) for RSI + MA
 
 ### Step 3 — Compute
 **Phase 1 (active):**
 ```
-python scripts/ivr.py        # → ivr_value, ivr_source ("vix_proxy"), confidence
+python scripts/ivr.py        # → ivr_value, source="atm_iv_rank", confidence
+                             #   (returns None / not scored for first 30 days — no history yet)
 python scripts/max_pain.py   # → max_pain_strike (from per-strike OI — no extra API call)
 ```
-Delta, LTP, OI, spot, PCR, ATM IV are read directly from the chain — no script needed.
+Delta, LTP, OI, spot, PCR (computed), ATM IV are all available from the chain — no extra scripts.
 
 > **Phase 2 addition:**
 > ```

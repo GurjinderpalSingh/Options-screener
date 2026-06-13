@@ -84,6 +84,6 @@ Always include the SL level in the report.
 
 ## Data source (automated)
 
-All data is fetched via `scripts/upstox_client.py` wrapping the **Upstox Developer API**
-(`upstox-python-sdk`). The option chain call returns OI, LTP, delta, IV, spot, and PCR
-together. No manual lookup required.
+All data is fetched via `scripts/groww_client.py` wrapping the **Groww Trading API**
+(`growwapi` SDK). The option chain call returns OI, LTP, delta, IV, and spot together.
+PCR is computed from chain OI (`sum(put_oi)/sum(call_oi)`). No manual lookup required.
