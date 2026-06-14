@@ -1,11 +1,14 @@
 # Trading Screener — Python dependencies
 # Install: pip install -r requirements.txt
 
-# ── Groww API client ──────────────────────────────────────────────────────────
+# ── India: Groww API client ───────────────────────────────────────────────────
 growwapi>=1.5.0               # official Groww SDK — option chain, Greeks, historical candles
-                              # auth: GrowwAPI(api_key) — permanent key, no daily token refresh
+pyotp>=2.9.0                  # TOTP code for Groww auth (get_access_token, minted each run)
 
-# ── HTTP (Telegram notify only — no auth complexity) ──────────────────────────
+# ── US: Tastytrade API client ─────────────────────────────────────────────────
+tastytrade>=9.0               # SDK — option chain, Greeks (dxfeed stream), native IV Rank
+
+# ── HTTP (Telegram notify) ────────────────────────────────────────────────────
 requests>=2.31.0              # HTTP POST to Telegram Bot API
 
 # ── Data compute ─────────────────────────────────────────────────────────────
