@@ -1,0 +1,35 @@
+# scoring-weights.yaml  (US / SPY)
+# Configurable thresholds for the US options-selling screener.
+# Total max score: 100. A strike must reach min_total_score to be recommended.
+# Tune these after observing real outcomes (see data/us/history.db → reports).
+
+# ── Hard filter thresholds (applied BEFORE scoring; failing = immediate reject) ──────────────
+# NOTE: no min_distance_points — US uses delta + expected move, not a fixed point gap.
+min_premium: 1.0              # minimum mid price in $ — below $1 not worth it (100× multiplier)
+min_oi: 500                   # minimum open interest (contracts) — filters illiquid strikes
+                              # SPY strikes are usually deep; raise to 1000+ after observing data
+delta_range: [0.10, 0.15]     # absolute delta band — outside this = rejected
+ivr_floor: 30                 # IVR below this → reject outright (IV too low to sell)
+
+# ── Phase 1 scoring weights (active — IVR is native, so fully active day one) ────────────────
+delta_score: 35               # delta sits in [0.10, 0.15]  — core method, highest weight
+ivr_score: 30                 # IVR ≥ ivr_threshold (Tastytrade native iv_rank) — active day one
+max_pain_score: 20            # strike beyond max pain       — expiry drift / pin protection
+pcr_score: 15                 # PCR near 1.0 (sideways)     — market mood confirmation
+# Phase 1 total: 100 pts
+
+# ── Phase 2 scoring additions (deferred — requires indicators.py + SPY candle history) ───────
+# Uncomment and rebalance when Phase 2 is built:
+# rsi_score: 10               # RSI(14) in rsi_range (neutral/sideways market)
+# ma_alignment_score: 10      # strike aligned with 200-MA trend direction
+# (reduce delta_score to 25 and ivr_score to 20 when Phase 2 activates)
+
+# ── Secondary thresholds ──────────────────────────────────────────────────────────────────────
+ivr_threshold: 50             # IVR above this → awarded ivr_score; below → flag ⚠️ in report
+max_pain_buffer: 3            # minimum $ beyond max pain to earn max_pain_score (SPY ≈ $1 strikes)
+pcr_range: [0.8, 1.2]         # "near 1.0" band for earning pcr_score
+# Phase 2 thresholds (deferred):
+# rsi_range: [40, 60]         # neutral RSI band for rsi_score
+
+# ── Recommendation gate ───────────────────────────────────────────────────────────────────────
+min_total_score: 70           # strikes scoring below this → SKIP TODAY

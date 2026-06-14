@@ -26,35 +26,38 @@ the review for a specific change.
 
 ## What this project is
 
-A daily NIFTY options-selling screener. Each weekday morning it fetches live options data,
-applies the selling rules in [options_checklist.md](docs/options_checklist.md), scores strikes, and
-delivers a recommendation (or a "SKIP TODAY" call) to Telegram.
+A daily options-selling screener for **two markets** — India (NIFTY via Groww) and US (SPY via
+Tastytrade). Each weekday morning, per market, it fetches live options data, applies the selling
+rules, scores strikes, and delivers a recommendation (or a "SKIP TODAY" call) to Telegram. The two
+markets are **fully isolated** — separate skills, scripts, schedules, and data stores.
 
 - **Build plan:** [.claude/plan.md](.claude/plan.md)
 - **Architecture:** [docs/architecture.md](docs/architecture.md)
-- **Trading rules:** [docs/options_checklist.md](docs/options_checklist.md)
-- **Skill:** [.claude/skills/options-selling-rules/](.claude/skills/options-selling-rules/)
+- **Rules:** [india](docs/india/options_checklist.md) · [us](docs/us/options_checklist.md)
+- **Skills:** [india-options-screen](.claude/skills/india-options-screen/) ·
+  [us-options-screen](.claude/skills/us-options-screen/)
 
 ## Core design (read the docs for detail)
 
-- **Single data source: Groww Trading API.** `get_option_chain()` returns market data
-  (LTP, OI, volume) **and** Greeks (delta/gamma/theta/vega/IV) **plus** spot per strike in one
-  call. PCR computed from chain OI (1 line). No strike-merge, no Black-Scholes.
-- **Network in one module.** `scripts/groww_client.py` wraps the **official `growwapi` SDK**
-  and is the only code that touches the network (option chain + historical candles).
-  Auth is a permanent API key — no daily token refresh, no TOTP. Everything else is pure,
-  unit-tested compute.
-- **Skill = orchestration + judgment.** The `options-selling-rules` skill sequences the run,
-  applies the rules, writes the narrative, and makes the skip/no-skip call.
-- **Local-first.** Runs on the Mac via launchd (04:00 UTC = 09:30 IST, weekdays).
-- **IVR:** India VIX 52-week percentile proxy now; true per-strike IVR once ATM-IV history
-  accrues in SQLite.
+- **One data source per market.** India: **Groww Trading API** (`growwapi`) — `get_option_chain()`
+  returns OI/LTP/volume + Greeks + spot in one call. US: **Tastytrade API** (`tastytrade`) — chain +
+  Greeks via dxfeed stream + **native IV Rank**. PCR computed from chain OI both markets.
+- **Network in one module per market.** `scripts/india/groww_client.py` and
+  `scripts/us/tastytrade_client.py` are the only code touching the network; each wraps its SDK.
+  Everything else is pure, unit-tested compute. **Fully duplicated per market — no shared package.**
+- **Auth.** India: **Groww TOTP flow** (`GROWW_TOTP_KEY` + `GROWW_TOTP_SECRET` → `pyotp` code →
+  `get_access_token()`, minted each run; needs F&O segment + data roles). US: Tastytrade session login.
+- **Skill = orchestration + judgment.** One skill per market sequences the run, applies the rules,
+  writes the narrative, makes the skip/no-skip call.
+- **Local-first.** launchd per market: India 04:00 UTC (09:30 IST); US 09:30 ET.
+- **IVR:** US is native (Tastytrade, day one); India bootstraps ATM-IV rank over ~30 days.
 
 ## Hard constraints
 
-- **Read-only with respect to the broker.** This system screens and reports only. It must
+- **Read-only with respect to both brokers.** This system screens and reports only. It must
   **never** place, modify, or cancel orders. Do not call any order endpoints.
-- **Secrets live only in `.env`** (git-ignored): Telegram bot token + chat id; Groww API key.
+- **Secrets live only in `.env`** (git-ignored): Telegram bot token + chat id; Groww
+  `GROWW_TOTP_KEY`/`GROWW_TOTP_SECRET`; Tastytrade `TASTYTRADE_USERNAME`/`TASTYTRADE_PASSWORD`.
   `.env.example` holds placeholders only. Never commit secrets or write them into tracked files.
 - **`data/` and `logs/` are git-ignored** (account-linked data).
 
@@ -90,6 +93,8 @@ delivers a recommendation (or a "SKIP TODAY" call) to Telegram.
 
 ## Conventions
 
-- Compute lives in `scripts/` as pure functions with tests in `tests/`.
-- Only `scripts/groww_client.py` performs I/O.
+- Compute lives in `scripts/india/` and `scripts/us/` as pure functions; tests in `tests/india/`
+  and `tests/us/`. Markets are fully duplicated — keep them isolated, no shared package.
+- Only the per-market clients (`scripts/india/groww_client.py`, `scripts/us/tastytrade_client.py`)
+  perform I/O.
 - Keep changes aligned with the phased roadmap in [.claude/plan.md](.claude/plan.md).
